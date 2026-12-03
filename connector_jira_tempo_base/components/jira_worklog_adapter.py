@@ -3,7 +3,7 @@
 # License AGPL-3.0 or later (https://www.gnu.org/licenses/agpl.html).
 import json
 
-from odoo import _, exceptions
+from odoo import exceptions
 
 from odoo.addons.component.core import Component
 
@@ -46,4 +46,4 @@ class JiraWorklogAdapter(Component):
         for row in json.loads(response)["results"]:
             if row["jiraWorklogId"] == jira_worklog_id:
                 return row["tempoWorklogId"]
-        raise exceptions.UserError(_("Could not find a matching record"))
+        raise exceptions.UserError(self.env._("Could not find a matching record"))
