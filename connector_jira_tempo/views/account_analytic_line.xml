@@ -21,11 +21,11 @@
             <field name="task_id" position="after">
                 <field name="jira_tempo_status" />
             </field>
-            <tree position="attributes">
+            <list position="attributes">
                 <attribute name="decoration-danger">
                     jira_tempo_status == 'open'
                 </attribute>
-            </tree>
+            </list>
         </field>
     </record>
     <record id="hr_timesheet_line_search" model="ir.ui.view">

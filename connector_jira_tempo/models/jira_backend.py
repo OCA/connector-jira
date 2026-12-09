@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from odoo import fields, models
+from odoo.fields import Domain
 
 _logger = logging.getLogger(__name__)
 
@@ -89,16 +90,14 @@ class JiraBackend(models.Model):
         return ts_line_model.search(domain)
 
     def _get_ts_lines_domain(self, date_from, date_to, user_ids):
-        return [
-            # TODO: any better filter here?
-            # `is_timesheet` is not available since we don't use ts_grid
-            # But `is_timesheet` is a computed field with value:
-            # project_id setted
-            ("project_id", "!=", False),
-            ("date", ">=", date_from),
-            ("date", "<=", date_to),
-            ("user_id", "in", user_ids),
-        ]
+        return Domain(
+            [
+                ("project_id", "!=", False),
+                ("date", ">=", date_from),
+                ("date", "<=", date_to),
+                ("user_id", "in", user_ids),
+            ]
+        )
 
     def _validate_ts(self, date_from, date_to, state, user_ids):
         # hook here and do what you want depending on the state

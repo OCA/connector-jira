@@ -1,8 +1,12 @@
 # Copyright 2019 Camptocamp SA
 # Copyright 2019 Brainbean Apps (https://brainbeanapps.com)
+# Copyright 2026 Camptocamp SA
 # License AGPL-3.0 or later (https://www.gnu.org/licenses/agpl.html).
 
+import json
 from datetime import date
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from freezegun import freeze_time
 
@@ -10,118 +14,141 @@ from odoo.addons.connector_jira.tests.test_import_analytic_line import (
     TestImportWorklogBase,
 )
 
-from .common import recorder
-
 
 class TestImportWorklogStatus(TestImportWorklogBase):
-    # Warning: if you add new tests or change the cassettes
-    # you might need to change these values
-    # to make issue types match
-    _base_issue_types = [
-        ("Task", "10003"),
-        ("Sub-task", "10000"),
-        ("Story", "10002"),
-        ("Bug", "10004"),
-        ("Epic", "10001"),
-    ]
-
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        # Warning: if you add new tests or change the cassettes
-        # you might need to change the team ID and the username
-        cls.backend_record.jira_company_team_id = 1
-
-        # need a user for worklog + a user as TS approval manager on JIRA
-        cls.user1 = (
-            cls.env["res.users"]
-            .with_context(no_reset_password=True)
-            .create({"login": "sorsi", "name": "Testing Me"})
+        cls.backend_record.write(
+            {
+                "jira_company_team_id": 1,
+                "tempo_ws_backend_id": cls.env.ref(
+                    "connector_jira_tempo_base.tempo_timesheet_europe_ws"
+                ).id,
+            }
         )
-        cls.env["hr.employee"].create({"name": cls.user1.name, "user_id": cls.user1.id})
-        cls._link_user(cls.user1, "sorsi")
 
-        cls.user2 = (
-            cls.env["res.users"]
-            .with_context(no_reset_password=True)
-            .create({"login": "manager", "name": "Testing Him"})
-        )
-        cls.env["hr.employee"].create({"name": cls.user2.name, "user_id": cls.user2.id})
-        cls._link_user(cls.user2, "manager")
-
-        cls.issue_type = cls.env["jira.issue.type"].search(
-            [
-                ("name", "=", "Task"),
-            ]  # noqa
-        )
-        cls.task2 = (
-            cls.env["project.task"]
-            .with_context(
-                connector_jira=True,
+    def _tempo_response(self, method, url_params, **kwargs):
+        endpoint = url_params["endpoint"]
+        if endpoint == "worklogs/jira-to-tempo":
+            return json.dumps(
+                {"results": [{"jiraWorklogId": 10000, "tempoWorklogId": 20000}]}
             )
-            .create(
+        if endpoint == "worklogs/20000":
+            return json.dumps(
                 {
-                    "name": "My task 2",
-                    "project_id": cls.project.id,
+                    "tempoWorklogId": 20000,
+                    "author": {"accountId": "gbaconnier"},
+                    "description": "Testing Tempo approval",
                 }
-            )  # noqa
-        )
+            )
+        if endpoint.startswith("timesheet-approvals/user/"):
+            return json.dumps({"status": {"key": "OPEN"}})
+        if endpoint.startswith("timesheet-approvals/team/"):
+            return json.dumps(
+                {
+                    "results": [
+                        {
+                            "period": {"from": "2019-05-06", "to": "2019-05-12"},
+                            "user": {"accountId": "gbaconnier"},
+                            "status": {"key": self.approval_status},
+                        }
+                    ]
+                }
+            )
+        raise AssertionError(f"Unexpected Tempo request: {method} {endpoint}")
 
-    # note: when you are recording tests with VCR, Jira
-    # will reject any call when you pretend to have a time too
-    # different from now(). So adjust this date be rougly equal
-    # to now().
-    @freeze_time("2019-04-29 14:13:10.325")
-    @recorder.use_cassette
+    def _import_worklog(self):
+        issue = {
+            "id": "10000",
+            "key": "TEST-1",
+            "fields": {
+                "project": {"id": "10000"},
+                "issuetype": {"id": self.epic_issue_type.external_id},
+            },
+        }
+        worklog = {
+            "id": "10000",
+            "issueId": "10000",
+            "author": {"accountId": "gbaconnier"},
+            "started": "2019-05-08T10:00:00.000+0000",
+            "timeSpentSeconds": 3600,
+            "comment": "Testing Tempo approval",
+        }
+        client = Mock()
+        client.issue.return_value = SimpleNamespace(raw=issue)
+        client.worklog.return_value = SimpleNamespace(raw=worklog)
+        backend = self.backend_record.tempo_ws_backend_id
+        with (
+            patch.object(
+                type(self.backend_record), "get_api_client", return_value=client
+            ),
+            patch.object(type(backend), "call", side_effect=self._tempo_response),
+        ):
+            return self._setup_import_worklog(self.task, "10000", "10000")
+
+    @freeze_time("2019-05-09 09:34:42")
     def test_import_worklog_status(self):
-        jira_worklog_id = jira_issue_id = "10000"
-        binding = self._setup_import_worklog(self.task, jira_issue_id, jira_worklog_id)
+        binding = self._import_worklog()
         self.assertRecordValues(
             binding,
             [
                 {
-                    "account_id": self.project.analytic_account_id.id,
-                    "backend_id": self.backend_record.id,
                     "date": date(2019, 5, 8),
-                    "employee_id": self.user1.employee_ids[0].id,
-                    "external_id": jira_worklog_id,
-                    "jira_epic_issue_key": False,
-                    "jira_issue_id": jira_issue_id,
-                    "jira_issue_key": "SIMO-1",
-                    "jira_issue_type_id": self.issue_type.id,
-                    "name": "testing this thing",
+                    "employee_id": self.env.user.employee_id.id,
+                    "external_id": "10000",
+                    "name": "Testing Tempo approval",
                     "project_id": self.project.id,
-                    "tag_ids": [],
                     "task_id": self.task.id,
                     "unit_amount": 1.0,
-                    "user_id": self.user1.id,
+                    "user_id": self.env.user.id,
                     "jira_tempo_status": "open",
                 }
             ],
         )
+        report = self.env["timesheets.analysis.report"].browse(binding.odoo_id.id)
+        self.assertEqual(report.jira_tempo_status, "open")
 
-    @freeze_time("2019-05-09 09:34:42.325")
-    @recorder.use_cassette
+    def _test_sync_status(self, state):
+        binding = self._import_worklog()
+        self.approval_status = state
+        backend = self.backend_record.tempo_ws_backend_id
+        with patch.object(
+            type(backend), "call", side_effect=self._tempo_response
+        ) as call:
+            self.backend_record._scheduler_sync_tempo_timesheets_approval_status()
+            call.assert_called_once_with(
+                "get",
+                url_params={"endpoint": "timesheet-approvals/team/1?from=2019-04-29"},
+            )
+        self.assertEqual(binding.jira_tempo_status, state.lower())
+
+    @freeze_time("2019-05-09 09:34:42")
     def test_import_worklog_status_update(self):
-        jira_worklog_id = jira_issue_id = "10000"
-        binding = self._setup_import_worklog(self.task, jira_issue_id, jira_worklog_id)
-        jira_worklog_id = jira_issue_id = "10001"
-        binding2 = self._setup_import_worklog(
-            self.task2, jira_issue_id, jira_worklog_id
-        )
-        self.backend_record._scheduler_sync_tempo_timesheets_approval_status()
-        self.assertEqual(binding.jira_tempo_status, "waiting_for_approval")
-        self.assertEqual(binding2.jira_tempo_status, "waiting_for_approval")
+        self._test_sync_status("IN_REVIEW")
 
-    @freeze_time("2019-05-09 09:34:42.325")
-    @recorder.use_cassette
+    @freeze_time("2019-05-09 09:34:42")
     def test_import_worklog_status_update2(self):
-        jira_worklog_id = jira_issue_id = "10000"
-        binding = self._setup_import_worklog(self.task, jira_issue_id, jira_worklog_id)
-        jira_worklog_id = jira_issue_id = "10001"
-        binding2 = self._setup_import_worklog(
-            self.task2, jira_issue_id, jira_worklog_id
+        self._test_sync_status("APPROVED")
+
+    def test_mapper_without_approval(self):
+        with self.backend_record.work_on("jira.account.analytic.line") as work:
+            mapper = work.component(usage="import.mapper")
+            self.assertEqual(
+                mapper.tempo_timesheets_approval({}), {"jira_tempo_status": "open"}
+            )
+
+    def test_sync_limits_timesheets_to_period_and_users(self):
+        binding = self._import_worklog()
+        backend = self.backend_record
+        self.assertIn(
+            binding.odoo_id,
+            backend._get_ts_lines("2019-05-06", "2019-05-12", self.env.user.ids),
         )
-        self.backend_record._scheduler_sync_tempo_timesheets_approval_status()
-        self.assertEqual(binding.jira_tempo_status, "approved")
-        self.assertEqual(binding2.jira_tempo_status, "approved")
+        self.assertNotIn(
+            binding.odoo_id,
+            backend._get_ts_lines("2019-05-09", "2019-05-12", self.env.user.ids),
+        )
+        self.assertNotIn(
+            binding.odoo_id, backend._get_ts_lines("2019-05-06", "2019-05-12", [])
+        )
